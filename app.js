@@ -4,7 +4,7 @@
 {
 const $ = i => document.getElementById(i);
 const h = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const S = { tab: "recettes", view: "toutes", stock: [], recettes: [], courses: [], journal: [], prefs: {}, web: [], ready: false, loaded: new Set(), ov: {}, cur: null, busy: null };
+const S = { tab: "recettes", view: "stock", stock: [], recettes: [], courses: [], journal: [], prefs: {}, web: [], ready: false, loaded: new Set(), ov: {}, cur: null, busy: null };
 const TITRES = { "recettes": "On mange quoi ?", "garde-manger": "Notre garde-manger", "courses": "Nos courses", "chez-nous": "Chez nous" };
 let db = null, sample = null, lim = {}, viewTouched = false;
 
@@ -64,6 +64,8 @@ const compose = () => composer(items().filter(i => permis({ ing: [[i.nom]] })).s
 const allR = () => [...compose().filter(c => !S.recettes.some(r => r.t === c.t)), ...S.recettes, ...CLASSIQUES.filter(c => !S.recettes.some(r => r.id === c.id))];
 const getR = id => S.recettes.find(r => r.id === id) || CLASSIQUES.find(r => r.id === id) || S.web.find(r => r.id === id) || compose().find(r => r.id === id) || (S.cur?.r.id === id ? S.cur.r : null);
 
+// Faisable tout de suite : rien ne manque, et au moins deux vrais produits du stock
+const faisable = r => { const b = bilan(r); return !b.man.length && b.l.filter(x => x.it && !estBase(x.nom)).length > 1; };
 // Le moins de manquants d'abord ; à égalité : absents après « pas assez », puis produits à finir vite, puis temps
 function trier(l) {
   if (!S.stock.length) return l;
@@ -76,7 +78,7 @@ function carte(r, i) {
   return `<button class="rc" data-a="open" data-id="${h(r.id)}">${dish(r, i)}<div><h3>${h(r.t)}</h3><small>${r.tps ? r.tps + " min" : ""}${r.src?.site ? " · " + h(r.src.site) : r.auto ? " · avec votre stock" : r.inv ? " · idée de Claude" : ""}</small>${b.vite.length ? `<small>À utiliser vite : ${h(b.vite.join(", ").toLowerCase())}</small>` : ""}${st}</div></button>`;
 }
 function drawRecettes() {
-  $("seg").innerHTML = [["stock", "Notre stock"], ["toutes", "Toutes"], ["gardees", "Gardées"]].map(([v, l]) => `<button data-a="view" data-v="${v}" aria-pressed="${S.view === v}">${l}</button>`).join("");
+  $("seg").innerHTML = [["stock", "Avec notre stock"], ["gardees", "Gardées"]].map(([v, l]) => `<button data-a="view" data-v="${v}" aria-pressed="${S.view === v}">${l}</button>`).join("");
   const dsc = $("diets").scrollLeft;
   $("diets").innerHTML = REGIMES.map(([id, l]) => `<button class="chip" data-a="diet" data-id="${id}" aria-pressed="${!!S.prefs.diets?.[id]}">${l}</button>`).join("");
   $("diets").scrollLeft = dsc;
@@ -89,23 +91,22 @@ function drawRecettes() {
   const n1 = l.length; l = l.filter(r => !manqueMat(r).length); const hidMat = n1 - l.length;
   let intro = "";
   if (S.view === "stock") {
-    if (S.ready && !S.stock.length) { $("rlist").innerHTML = `<div class="empty"><h2>Le garde-manger est vide</h2><p>Ajoutez ce que vous avez dans vos placards, et Jumo classera les recettes selon votre stock.</p><button class="b" data-tab="garde-manger">Remplir le garde-manger</button></div>`; return; }
-    l = l.filter(r => { const b = bilan(r); return b.man.length < b.req.length; });
+    if (S.ready && items().filter(i => i.qty > 0).length < 2) { $("rlist").innerHTML = `<div class="empty"><h2>Pas encore assez d'aliments</h2><p>Ajoutez ce que vous avez dans vos placards : Jumo vous proposera ce que vous pouvez cuisiner avec.</p><button class="b" data-tab="garde-manger">Remplir le garde-manger</button></div>`; return; }
+    l = l.filter(faisable);
   }
   l = trier(l);
   const hid = [hidDiet && `${hidDiet} écartée${hidDiet > 1 ? "s" : ""} par vos régimes`, hidMat && `${hidMat} faute de matériel`].filter(Boolean).join(", ");
-  if (!l.length) intro = `<div class="empty"><h2>${S.view === "gardees" && !n0 ? "Aucune recette gardée" : "Rien ne correspond"}</h2><p>${S.view === "gardees" && !n0 ? "Ouvrez une recette et touchez « Garder » pour la retrouver ici." : "Allégez les filtres, ou lancez la recherche sur le web avec le bouton du haut."}</p></div>`;
+  if (!l.length) intro = `<div class="empty"><h2>${S.view === "gardees" && !n0 ? "Aucune recette gardée" : "Rien ne correspond"}</h2><p>${S.view === "gardees" && !n0 ? "Ouvrez une recette et touchez « Garder » pour la retrouver ici." : "Votre stock ne permet rien avec ces filtres. Allégez-les, ou ajoutez des produits au garde-manger."}</p></div>`;
   let grille = `<div class="grid">${l.map(carte).join("")}</div>`;
   if (S.view === "stock") {
-    const n = new Map(l.map(r => [r, bilan(r).man.length])), g = (a, b) => l.filter(r => n.get(r) >= a && n.get(r) <= b), bloc = (t, x) => x.length ? `<h2 style="margin:18px 0 8px">${t}</h2><div class="grid">${x.map(carte).join("")}</div>` : "", loin = g(3, 99);
-    grille = bloc("Rien à acheter", g(0, 0)) + (sample ? `<button class="b full" data-a="inventer" style="margin-top:14px">Demander d'autres idées à Claude avec notre stock</button>` : "") + bloc("Il manque 1 ou 2 aliments", g(1, 2)) + (loin.length ? (S.plus ? bloc("Il manque 3 aliments ou plus", loin) : `<button class="b s full" data-a="plus" style="margin-top:14px">Voir ${loin.length} recette${loin.length > 1 ? "s" : ""} où il manque 3 aliments ou plus</button>`) : "");
+    if (sample) grille += `<button class="b full" data-a="inventer" style="margin-top:14px">Demander d'autres idées à Claude avec notre stock</button>`;
   }
   $("rlist").innerHTML = intro + grille + (hid ? `<p class="mut" style="margin-top:14px">${hid}.</p>` : "");
 }
 function drawWeb() {
   if (S.busy === "web") return;
-  const l = trier(S.web.filter(permis));
-  $("web").innerHTML = S.web.length ? `<div class="row" style="margin-bottom:8px"><h2 class="g">${S.web[0].inv ? "Les idées de Claude" : "Trouvées sur le web"}</h2><button class="lk" data-a="webclear">Effacer</button></div><div class="grid" style="margin-bottom:22px">${l.map((r, i) => carte(r, i + 2)).join("")}</div>${l.length < S.web.length ? `<p class="mut" style="margin:-10px 0 18px">${S.web.length - l.length} résultat(s) écarté(s) par vos régimes.</p>` : ""}` : "";
+  const l = trier(S.web.filter(r => permis(r) && (!r.inv || faisable(r))));
+  $("web").innerHTML = S.web.length && (l.length || !S.web[0].inv) ? `<div class="row" style="margin-bottom:8px"><h2 class="g">${S.web[0].inv ? "Les idées de Claude" : "Trouvées sur le web"}</h2><button class="lk" data-a="webclear">Effacer</button></div><div class="grid" style="margin-bottom:22px">${l.map((r, i) => carte(r, i + 2)).join("")}</div>${l.length < S.web.length && !S.web[0].inv ? `<p class="mut" style="margin:-10px 0 18px">${S.web.length - l.length} résultat(s) écarté(s) par vos régimes.</p>` : ""}` : "";
 }
 
 /* ---------- garde-manger ---------- */
@@ -435,7 +436,7 @@ const A = {
   tocourse: async d => { const i = items().find(x => x.id === d.id); if (await w(() => aCourse(i.nom, Math.max(i.seuil * 2 - i.qty, i.unit === "p" ? 1 : 100), i.unit))) toast("Ajouté aux courses."); },
   cok: (d, e) => w(() => db.doc("courses/" + d.id).update({ ok: e.checked })), cdel: d => w(() => db.doc("courses/" + d.id).delete()),
   ranger: async (d, b) => { b.disabled = true; let n = 0; const l = S.courses.filter(c => c.ok); await w(async () => { for (const c of l) { await addStock({ nom: c.nom, qty: c.qty || 1, unit: c.unit }); await db.doc("courses/" + c.id).delete(); n++; } }); if (n === l.length) toast("Courses rangées au garde-manger."); b.disabled = false; },
-  undo: (d, b) => { b.disabled = true; annuler(d.id); }, inventer, plus: () => { S.plus = true; drawRecettes(); }, stop: () => ctl?.abort(), saystop: () => sayCtl?.abort(), byai: () => { $("dlg").close(); dire(null, true); },
+  undo: (d, b) => { b.disabled = true; annuler(d.id); }, inventer, stop: () => ctl?.abort(), saystop: () => sayCtl?.abort(), byai: () => { $("dlg").close(); dire(null, true); },
   webclear: () => { const o = S.web; S.web = []; drawWeb(); if (db) w(() => db.doc("foyer/web").set({ liste: [] })); toast("Résultats effacés.", "Annuler", () => { S.web = o; drawWeb(); w(() => db.doc("foyer/web").set({ liste: o })); }); }
 };
 document.addEventListener("click", e => {
@@ -463,7 +464,7 @@ document.addEventListener("submit", async e => {
   if (e.target.id === "cadd") { const n = $("cname").value.trim(); if (n && await w(() => aCourse(n, 1, "p"))) $("cname").value = ""; }
 });
 $("clist").addEventListener("focusout", () => setTimeout(drawCourses, 50));
-$("q").addEventListener("input", () => { if (S.view === "stock" && $("q").value) { S.view = "toutes"; } drawRecettes(); });
+$("q").addEventListener("input", () => { drawRecettes(); });
 $("pq").addEventListener("input", drawStock);
 $("saygo").onclick = () => dire();
 addEventListener("hashchange", () => go(location.hash.slice(1)));
